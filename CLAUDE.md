@@ -210,6 +210,29 @@ gunzip -c ~/backups/pubquiz-YYYY-MM-DD.sql.gz | \
 
 ---
 
+## Ops alati (ops.koznagde.rs)
+
+Baza i logovi iz browsera, iza Cloudflare Access-a (aplikacija "koznagde ops", ista
+politika kao test). DNS zapis `ops` je Proxied.
+
+| Adresa | Alat | |
+|---|---|---|
+| ops.koznagde.rs/db/ | Adminer | PROD: server `pubquiz-mysql`, korisnik `ops_readonly` (samo SELECT). TEST: server `pubquiz-staging-mysql`, staging korisnik iz `~/pub-quiz-v3-staging/.env` |
+| ops.koznagde.rs/logs/ | Dozzle | logovi svih kontejnera, samo citanje |
+
+Na serveru: `~/pub-quiz-ops` (odvojeno od git checkout-a), portovi 8090/8091 samo na 127.0.0.1.
+```bash
+cd ~/pub-quiz-ops && docker compose -f docker-compose.ops.yml up -d
+cat ~/pub-quiz-ops/credentials.txt      # lozinka za ops_readonly
+```
+Izvor: `docker-compose.ops.yml` i `nginx/ops.koznagde.conf` u repou; posle izmene ih iskopirati u
+`~/pub-quiz-ops` i `/etc/nginx/conf.d/ops.koznagde.rs.conf`.
+
+Scraper: tabele `sync_runs` (jedan red po syncu) i `apify_calls` (svaki Apify poziv sa ishodom),
+ili `php artisan scraper:status`. Log kanal `scraper` je u `storage/logs` na volumenu `logs_data`.
+
+---
+
 ## Baza podataka - Tabele
 
 | Tabela | Opis |
