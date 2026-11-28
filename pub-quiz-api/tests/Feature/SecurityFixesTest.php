@@ -65,6 +65,8 @@ class SecurityFixesTest extends TestCase
 
         $csp = $this->get('/')->headers->get('Content-Security-Policy');
         $this->assertStringContainsString("script-src 'self'", (string) $csp);
+        // Cloudflare Web Analytics, injected at the edge; nothing else external.
+        $this->assertStringContainsString("script-src 'self' https://static.cloudflareinsights.com;", (string) $csp);
         $this->assertStringContainsString("frame-ancestors 'none'", (string) $csp);
     }
 
