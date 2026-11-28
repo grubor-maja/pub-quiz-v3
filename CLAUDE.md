@@ -221,6 +221,8 @@ politika kao test). DNS zapis `ops` je Proxied.
 | ops.koznagde.rs/logs/ | Dozzle | logovi svih kontejnera, samo citanje |
 
 Na serveru: `~/pub-quiz-ops` (odvojeno od git checkout-a), portovi 8090/8091 samo na 127.0.0.1.
+Test i ops primaju samo Cloudflare adrese (`/etc/nginx/cloudflare-only.inc`, iz `nginx/cloudflare-only.inc`),
+pa se Access ne moze zaobici direktnim zahtevom na IP. Osvezavanje spiska: `sh nginx/update-cloudflare-ips.sh`.
 ```bash
 cd ~/pub-quiz-ops && docker compose -f docker-compose.ops.yml up -d
 cat ~/pub-quiz-ops/credentials.txt      # lozinka za ops_readonly
