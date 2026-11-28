@@ -63,6 +63,9 @@ return [
             'path' => storage_path('logs/laravel.log'),
             'level' => env('LOG_LEVEL', 'debug'),
             'replace_placeholders' => true,
+            // The scheduler and `docker exec` run as root, Apache as www-data,
+            // and on the shared logs volume whoever writes first owns the file.
+            'permission' => 0666,
         ],
 
         'daily' => [
@@ -71,6 +74,19 @@ return [
             'level' => env('LOG_LEVEL', 'debug'),
             'days' => env('LOG_DAILY_DAYS', 14),
             'replace_placeholders' => true,
+        ],
+
+        // Every Apify call and every sync run, one structured line each. The
+        // same is in the apify_calls and sync_runs tables; this file is for
+        // tailing over SSH and survives a database restore.
+        'scraper' => [
+            'driver' => 'daily',
+            'path' => storage_path('logs/scraper.log'),
+            'level' => 'info',
+            'days' => 30,
+            'replace_placeholders' => true,
+            // See the single channel.
+            'permission' => 0666,
         ],
 
         'slack' => [

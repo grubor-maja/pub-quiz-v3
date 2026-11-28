@@ -43,10 +43,10 @@ class InstagramTestActor extends Command
         $this->info("Handle: @{$org->instagram_handle}  ({$limit} posts)");
         $this->newLine();
 
-        $posts = app(ApifyService::class)->fetchPostsForHandle($org->instagram_handle, $limit);
+        $posts = app(ApifyService::class)->withContext('test', organizationId: $org->id)->fetchPostsForHandle($org->instagram_handle, $limit);
 
         if ($posts === []) {
-            $this->error('No posts returned. Check storage/logs/laravel.log - a 402 there means the free credit is spent.');
+            $this->error('No posts returned. Run scraper:status to see how the call ended.');
 
             return 1;
         }

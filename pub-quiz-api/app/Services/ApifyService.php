@@ -2,6 +2,9 @@
 
 namespace App\Services;
 
+use App\Models\ApifyCall;
+use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 
@@ -37,6 +40,17 @@ class ApifyService
     /** Set when the last fetch hit an age gated account, so callers can say so. */
     private ?string $lastRestriction = null;
 
+    /** How the last fetch ended, one of the ApifyCall outcomes. */
+    private ?string $lastOutcome = null;
+
+    /**
+     * Who is asking, written onto every call's log row. Set by the caller with
+     * withContext(); a caller that never does is logged as "other".
+     *
+     * @var array{purpose: string, sync_run_id: ?string, organization_id: ?string}
+     */
+    private array $context = ['purpose' => 'other', 'sync_run_id' => null, 'organization_id' => null];
+
     public function __construct()
     {
         $this->token = (string) config('services.apify.token');
@@ -44,6 +58,24 @@ class ApifyService
     }
 
     /**
+     * Tags the calls that follow, so the log says what each one was for.
+     */
+    public function withContext(string $purpose, ?string $syncRunId = null, ?string $organizationId = null): static
+    {
+        $this->context = [
+            'purpose' => $purpose,
+            'sync_run_id' => $syncRunId,
+            'organization_id' => $organizationId,
+        ];
+
+        return $this;
+    }
+
+    /**
+     * Every call is recorded (see logCall), whatever happens to it. Failures
+     * still come back as an empty list, as they always have; lastOutcome()
+     * says which kind of empty it was.
+     *
      * @return array<int, array<string, mixed>> posts in the canonical shape
      */
     public function fetchPostsForHandle(string $instagramHandle, ?int $limit = null): array
@@ -51,9 +83,31 @@ class ApifyService
         $limit ??= (int) config('services.apify.post_limit', 12);
         $url = "https://api.apify.com/v2/acts/{$this->actorId}/run-sync-get-dataset-items";
 
-        $response = Http::withToken($this->token)
-            ->timeout(300)
-            ->post($url, $this->buildInput($instagramHandle, $limit));
+        $this->lastRestriction = null;
+        $call = [
+            'handle' => $instagramHandle,
+            'requested_limit' => $limit,
+            'started_at' => now(),
+        ];
+        $clock = hrtime(true);
+
+        try {
+            $response = Http::withToken($this->token)
+                ->timeout(300)
+                ->post($url, $this->buildInput($instagramHandle, $limit));
+        } catch (ConnectionException $e) {
+            // Includes the 300 s timeout: the actor ran too long or Apify was unreachable.
+            $outcome = str_contains(strtolower($e->getMessage()), 'timed out') ? ApifyCall::TIMEOUT : ApifyCall::EXCEPTION;
+            Log::error('Apify request did not complete', ['handle' => $instagramHandle, 'error' => $e->getMessage()]);
+            $this->logCall($call, $clock, $outcome, error: $e->getMessage());
+
+            return [];
+        } catch (\Throwable $e) {
+            Log::error('Apify request threw', ['handle' => $instagramHandle, 'error' => $e->getMessage()]);
+            $this->logCall($call, $clock, ApifyCall::EXCEPTION, error: get_class($e) . ': ' . $e->getMessage());
+
+            return [];
+        }
 
         if (!$response->successful()) {
             Log::error('Apify request failed', [
@@ -63,6 +117,8 @@ class ApifyService
                 // 402 here means the monthly free credit is spent, not a bug.
                 'body' => mb_substr($response->body(), 0, 400),
             ]);
+            $this->logCall($call, $clock, self::outcomeForStatus($response->status()),
+                status: $response->status(), error: self::errorText($response));
 
             return [];
         }
@@ -71,8 +127,91 @@ class ApifyService
         $items = is_array($items) ? $items : [];
 
         $this->lastRestriction = $this->restrictionReason($items, $instagramHandle);
+        $posts = $this->normalize($items);
 
-        return $this->normalize($items);
+        $outcome = match (true) {
+            $this->lastRestriction !== null => ApifyCall::RESTRICTED,
+            $posts === [] => ApifyCall::EMPTY,
+            default => ApifyCall::OK,
+        };
+        $this->logCall($call, $clock, $outcome, status: $response->status(),
+            items: count($items), kept: count($posts), error: $this->lastRestriction);
+
+        return $posts;
+    }
+
+    /** How the last fetch ended, one of the ApifyCall outcomes; null before any. */
+    public function lastOutcome(): ?string
+    {
+        return $this->lastOutcome;
+    }
+
+    private static function outcomeForStatus(int $status): string
+    {
+        return match ($status) {
+            401, 403 => ApifyCall::AUTH_FAILED,
+            402 => ApifyCall::NO_CREDIT,
+            429 => ApifyCall::RATE_LIMITED,
+            default => ApifyCall::HTTP_ERROR,
+        };
+    }
+
+    /**
+     * Apify's own wording ("user-or-token-not-found: ...") when it gives one,
+     * which is what tells a dead token from a spent credit at a glance.
+     */
+    private static function errorText(Response $response): string
+    {
+        $type = $response->json('error.type');
+        $message = $response->json('error.message');
+
+        if (is_string($message) && $message !== '') {
+            return is_string($type) && $type !== '' ? "{$type}: {$message}" : $message;
+        }
+
+        return 'HTTP ' . $response->status() . ': ' . mb_substr(trim($response->body()), 0, 300);
+    }
+
+    /**
+     * One row in apify_calls and one line in the scraper log per call. Never
+     * the token: it travels in a header this method does not see.
+     *
+     * Recording must not cost a scrape, so a failure here (the table not yet
+     * migrated, say) is logged and swallowed.
+     *
+     * @param  array{handle: string, requested_limit: int, started_at: \Illuminate\Support\Carbon}  $call
+     */
+    private function logCall(
+        array $call,
+        int $clock,
+        string $outcome,
+        ?int $status = null,
+        int $items = 0,
+        int $kept = 0,
+        ?string $error = null,
+    ): void {
+        $this->lastOutcome = $outcome;
+
+        $row = $call + $this->context + [
+            'actor_id' => $this->actorId,
+            'finished_at' => now(),
+            'duration_ms' => (int) round((hrtime(true) - $clock) / 1e6),
+            'http_status' => $status,
+            'outcome' => $outcome,
+            'items_returned' => $items,
+            'posts_kept' => $kept,
+            'error_message' => $error !== null ? mb_substr($error, 0, 500) : null,
+        ];
+
+        $line = ['started_at' => $row['started_at']->toIso8601String(), 'finished_at' => $row['finished_at']->toIso8601String()] + $row;
+        $level = in_array($outcome, ApifyCall::ANSWERED, true) ? 'info' : 'error';
+
+        try {
+            Log::channel('scraper')->{$level}('apify.call', $line);
+            ApifyCall::create($row);
+        } catch (\Throwable $e) {
+            Log::warning('Apify call not recorded', ['error' => $e->getMessage()]);
+        }
     }
 
     /**

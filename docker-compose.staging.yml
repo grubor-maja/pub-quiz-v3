@@ -46,6 +46,9 @@ services:
     volumes:
       - ./pub-quiz-api/.env.staging:/var/www/html/.env:ro
       - storage_data:/var/www/html/storage/app
+      # Logs outlive the container, so a redeploy no longer erases the
+      # only record of what the scraper did.
+      - logs_data:/var/www/html/storage/logs
     depends_on:
       mysql:
         condition: service_healthy
@@ -65,3 +68,4 @@ services:
 volumes:
   mysql_data:
   storage_data:
+  logs_data:

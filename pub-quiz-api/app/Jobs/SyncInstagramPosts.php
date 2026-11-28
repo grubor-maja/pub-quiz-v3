@@ -3,9 +3,11 @@
 namespace App\Jobs;
 
 use App\Support\LocalDate;
+use App\Models\ApifyCall;
 use App\Models\InstagramImport;
 use App\Models\Organization;
 use App\Models\Quiz;
+use App\Models\SyncRun;
 use App\Services\ApifyService;
 use App\Services\Extraction\ExtractionUnavailableException;
 use App\Services\QuizExtractionService;
@@ -29,9 +31,14 @@ class SyncInstagramPosts implements ShouldQueue
      */
     private const SCHEDULE_MIN_QUIZZES = 5;
 
+    /** What came of the posts processed in this run, for the sync_runs row. */
+    private array $tally = ['created' => 0, 'updated' => 0, 'skipped' => 0];
+
     public function __construct(
         private ?string $orgSlug = null,
-        private ?int $postLimit = null
+        private ?int $postLimit = null,
+        // scheduler / manual / api, recorded on the sync_runs row.
+        private string $trigger = 'manual',
     ) {
     }
 
@@ -41,28 +48,101 @@ class SyncInstagramPosts implements ShouldQueue
             ->when($this->orgSlug, fn ($q) => $q->where('slug', $this->orgSlug))
             ->get();
 
+        $run = SyncRun::create([
+            'trigger' => $this->trigger,
+            'started_at' => now(),
+            'status' => 'running',
+            'orgs_total' => $organizations->count(),
+            // Set here rather than left to the column defaults, which the
+            // model does not see until it is reloaded.
+            'orgs_ok' => 0,
+            'orgs_failed' => 0,
+            'posts_fetched' => 0,
+        ]);
+
         if ($organizations->isEmpty()) {
             Log::info('Instagram sync: no organizations with instagram_handle', ['org' => $this->orgSlug]);
+            $this->finish($run, 'ok', 'No organizations with an Instagram handle');
+
             return;
         }
 
-        foreach ($organizations as $org) {
-            $this->syncOrganization($org, $apify, $extractor);
+        $failures = [];
+        $fatal = null;
+
+        try {
+            foreach ($organizations as $org) {
+                $apify->withContext('sync', $run->id, $org->id);
+                $run->posts_fetched += $this->syncOrganization($org, $apify, $extractor);
+
+                $outcome = $apify->lastOutcome();
+                if (in_array($outcome, ApifyCall::ANSWERED, true)) {
+                    $run->orgs_ok++;
+                    continue;
+                }
+
+                $run->orgs_failed++;
+                $failures[] = "@{$org->instagram_handle}: {$outcome}";
+
+                // A dead token or a spent credit fails every account alike, so
+                // asking for the rest only adds identical errors to the log.
+                if (in_array($outcome, ApifyCall::FATAL, true)) {
+                    $fatal = $outcome === ApifyCall::AUTH_FAILED
+                        ? 'Apify token nije važeći (401)'
+                        : 'Apify kredit potrošen (402)';
+                    Log::error("Instagram sync: {$fatal}, stopping this run");
+                    break;
+                }
+            }
+        } catch (\Throwable $e) {
+            $this->finish($run, 'failed', 'Sync crashed: ' . $e->getMessage());
+
+            throw $e;
         }
+
+        $status = match (true) {
+            $fatal !== null, $run->orgs_ok === 0 => 'failed',
+            $run->orgs_failed > 0 => 'partial',
+            default => 'ok',
+        };
+        $summary = $fatal ?? ($failures === [] ? null : implode('; ', $failures));
+
+        $this->finish($run, $status, $summary);
     }
 
+    private function finish(SyncRun $run, string $status, ?string $summary): void
+    {
+        $run->fill([
+            'finished_at' => now(),
+            'status' => $status,
+            'quizzes_created' => $this->tally['created'],
+            'quizzes_updated' => $this->tally['updated'],
+            'posts_skipped' => $this->tally['skipped'],
+            'error_summary' => $summary !== null ? mb_substr($summary, 0, 1000) : null,
+        ])->save();
+
+        $level = $status === 'ok' ? 'info' : 'error';
+        Log::channel('scraper')->{$level}('sync.run', $run->only([
+            'id', 'trigger', 'status', 'orgs_total', 'orgs_ok', 'orgs_failed',
+            'posts_fetched', 'quizzes_created', 'quizzes_updated', 'posts_skipped', 'error_summary',
+        ]) + ['duration_s' => $run->started_at->diffInSeconds($run->finished_at)]);
+    }
+
+    /**
+     * @return int how many posts Apify returned for the organization
+     */
     private function syncOrganization(
         Organization $org,
         ApifyService $apify,
         QuizExtractionService $extractor
-    ): void {
+    ): int {
         Log::info("Instagram sync: fetching posts for @{$org->instagram_handle}");
 
         $posts = $apify->fetchPostsForHandle($org->instagram_handle, $this->postLimit);
 
         if (empty($posts)) {
             Log::warning("Instagram sync: no posts for @{$org->instagram_handle}");
-            return;
+            return 0;
         }
 
         $touched = [];
@@ -98,6 +178,8 @@ class SyncInstagramPosts implements ShouldQueue
         }
 
         $this->retryDeferred($touched, $org, $extractor);
+
+        return count($posts);
     }
 
     /**
@@ -154,6 +236,7 @@ class SyncInstagramPosts implements ShouldQueue
             if ($candidates === []) {
                 $import->status = 'skipped';
                 $import->save();
+                $this->tally['skipped']++;
                 Log::info("Instagram sync: no quiz found in post {$import->instagram_post_id}");
                 return;
             }
@@ -243,6 +326,8 @@ class SyncInstagramPosts implements ShouldQueue
             $import->quiz_id = $firstQuizId;
             $import->status = 'processed';
             $import->save();
+            $this->tally['created'] += $created;
+            $this->tally['updated'] += $enriched;
 
             Log::info("Instagram sync: post {$import->instagram_post_id} produced {$created} new quiz(es), enriched {$enriched}");
         } catch (ExtractionUnavailableException $e) {
