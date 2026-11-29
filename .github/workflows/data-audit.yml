@@ -1,0 +1,106 @@
+name: data audit
+
+# Every morning after the Instagram sync (07:00), geocoding (07:15) and pruning
+# (07:30): are the quizzes on the site still right?
+#
+#   1. php artisan quizzes:audit --json on the server (plain SQL, no AI, free)
+#   2. nothing at warning/error level  -> stop here, no Claude call, no tokens
+#   3. otherwise Claude (Haiku, no tools, sees only the JSON - no SSH, no
+#      secrets) sorts the findings and suggests what to do
+#   4. Discord message + one GitHub issue "data-audit" that is updated, not
+#      reopened every day
+#
+# Claude runs on Maja's Claude subscription (CLAUDE_CODE_OAUTH_TOKEN from
+# /install-github-app). If the token is missing or the usage limit is
+# reached, step 3 is skipped and the raw findings still go out.
+on:
+  schedule:
+    - cron: '45 6 * * *'     # 07:45 CET / 08:45 CEST
+  workflow_dispatch:
+    inputs:
+      env:
+        description: prod ili test
+        type: choice
+        options: [prod, test]
+        default: prod
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      TARGET: ${{ inputs.env || 'prod' }}
+      HAS_CLAUDE: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN != '' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            scripts/server
+            .claude/skills/scraper-health/SKILL.md
+
+      - name: run quizzes:audit on the server
+        id: audit
+        env:
+          KEY: ${{ secrets.SERVER_SSH_KEY }}
+          HOST: ${{ secrets.SERVER_HOST }}
+          USER: ${{ secrets.SERVER_USER }}
+        run: |
+          install -m 600 /dev/null key && printf '%s\n' "$KEY" > key
+          C=pubquiz-backend; [ "$TARGET" = "test" ] && C=pubquiz-staging-backend
+          ssh -i key -o StrictHostKeyChecking=accept-new -o BatchMode=yes "$USER@$HOST" \
+            "docker exec $C php artisan quizzes:audit --json" > audit.json
+          rm -f key
+          jq '{counts, upcoming_published}' audit.json
+          n=$(jq '[.findings[] | select(.severity != "info")] | length' audit.json)
+          echo "alerts=$n" >> "$GITHUB_OUTPUT"
+
+      - name: Claude sorts the findings
+        id: claude
+        if: steps.audit.outputs.alerts != '0' && env.HAS_CLAUDE == 'true'
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+        run: |
+          npm install -g @anthropic-ai/claude-code@2.1.332 >/dev/null
+          {
+            echo "Ti si dežurni za koznagde.rs (pub kvizovi u Srbiji, podaci se svako jutro povlače sa Instagrama)."
+            echo "Ispod je izlaz komande quizzes:audit i spisak poznatih slučajeva iz skilla scraper-health."
+            echo "Razvrstaj SAMO nalaze nivoa warning/error u: KVAR SCRAPERA / PROBLEM ORGANIZACIJE / POZNATO-IGNORIŠI."
+            echo "Za svaki daj jednu rečenicu šta znači i jednu konkretnu akciju. Srpski latinica, najviše 12 redova, bez uvoda."
+            echo; echo "=== AUDIT ==="; cat audit.json
+            echo; echo "=== POZNATI SLUČAJEVI ==="; sed -n '/## Poznati/,/## Primeri/p' .claude/skills/scraper-health/SKILL.md
+          } > prompt.txt
+          # No tools at all: Claude only reads the text it is given.
+          claude -p "$(cat prompt.txt)" --model haiku --tools "" > summary.txt
+          cat summary.txt
+
+      - name: Discord and issue
+        if: steps.audit.outputs.alerts != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          raw=$(jq -r '.findings[] | select(.severity != "info") | "- [\(.severity)] \(.organization // "-"): \(.message)"' audit.json)
+          if [ -s summary.txt ]; then text=$(cat summary.txt); else text="$raw
+          (bez AI sažetka: Claude nije dostupan ili je limit potrošen)"; fi
+          level=warning; jq -e '.counts.error // 0 | . > 0' audit.json >/dev/null && level=error
+          bash scripts/server/notify-discord.sh "$level" "Podaci o kvizovima ($TARGET): ${{ steps.audit.outputs.alerts }} nalaza" "$text" "$RUN_URL"
+
+          gh label create data-audit --color FBCA04 --description "data-audit.yml" 2>/dev/null || true
+          body="$(date -u '+%Y-%m-%d'): $text
+
+          <details><summary>Svi nalazi</summary>
+
+          \`\`\`json
+          $(jq '.findings' audit.json)
+          \`\`\`
+          </details>"
+          open=$(gh issue list --label data-audit --state open --json number --jq '.[0].number // empty')
+          if [ -n "$open" ]; then gh issue comment "$open" --body "$body"
+          else gh issue create --label data-audit --title "Podaci o kvizovima: nalazi audita" --body "$body"; fi

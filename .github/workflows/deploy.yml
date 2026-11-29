@@ -68,15 +68,59 @@ jobs:
       - name: type check and build
         run: npm run build
 
+  # Style checks. Not a required check yet: the codebase still has 14 ESLint
+  # errors and has never been through Pint. Once those are fixed, drop the
+  # continue-on-error lines and add "lint" to the required checks on master.
+  lint:
+    name: lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: pub-quiz-ui/package-lock.json
+      - name: eslint
+        working-directory: pub-quiz-ui
+        continue-on-error: true
+        run: npm ci && npm run lint
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          coverage: none
+      - name: pint
+        working-directory: pub-quiz-api
+        continue-on-error: true
+        run: |
+          mkdir -p bootstrap/cache storage/logs
+          composer install --no-interaction --prefer-dist --no-progress --no-scripts
+          ./vendor/bin/pint --test
+
   deploy:
     name: deploy
     needs: [backend, frontend]
     if: github.event_name == 'push' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
+    # Required reviewer on this environment: the job waits for Maja's Approve.
+    environment:
+      name: production
+      url: https://koznagde.rs
     steps:
+      - uses: actions/checkout@v4
       - name: deploy via ssh
         uses: appleboy/ssh-action@v1.0.3
+        env:
+          # Kept in GitHub (Settings > Environments). An empty one is skipped by
+          # env-upsert, so a secret that was never uploaded changes nothing.
+          APIFY_TOKEN: ${{ secrets.APIFY_TOKEN }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          SYNC_API_KEY: ${{ secrets.SYNC_API_KEY }}
+          MAIL_PASSWORD: ${{ secrets.MAIL_PASSWORD }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
         with:
+          envs: APIFY_TOKEN,GEMINI_API_KEY,SYNC_API_KEY,MAIL_PASSWORD,DISCORD_WEBHOOK_URL
+
           # Host lives in a secret so moving the site to another server is a
           # settings change, not a commit.
           host: ${{ secrets.SERVER_HOST }}
@@ -118,15 +162,43 @@ jobs:
             docker image prune -af
             docker builder prune -af --filter until=168h
 
+      - name: discord
+        if: always()
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          MSG: ${{ github.event.head_commit.message }}
+        run: |
+          if [ "${{ job.status }}" = "success" ]; then
+            bash scripts/server/notify-discord.sh ok "PROD deploy prošao" "$(echo "$MSG" | head -n1)" "https://koznagde.rs"
+          else
+            bash scripts/server/notify-discord.sh error "PROD deploy PAO" "$(echo "$MSG" | head -n1)
+          Sajt radi na prethodnoj verziji ako je pao pre build-a. Proveri: skill deploy-check." "$RUN_URL"
+          fi
+
   deploy-staging:
     name: deploy to test
     needs: [backend, frontend]
     if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
     runs-on: ubuntu-latest
+    environment:
+      name: staging
+      url: https://test.koznagde.rs
     steps:
+      - uses: actions/checkout@v4
       - name: deploy via ssh
         uses: appleboy/ssh-action@v1.0.3
+        env:
+          # Kept in GitHub (Settings > Environments). An empty one is skipped by
+          # env-upsert, so a secret that was never uploaded changes nothing.
+          APIFY_TOKEN: ${{ secrets.APIFY_TOKEN }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          SYNC_API_KEY: ${{ secrets.SYNC_API_KEY }}
+          MAIL_PASSWORD: ${{ secrets.MAIL_PASSWORD }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
         with:
+          envs: APIFY_TOKEN,GEMINI_API_KEY,SYNC_API_KEY,MAIL_PASSWORD,DISCORD_WEBHOOK_URL
+
           host: ${{ secrets.SERVER_HOST }}
           username: ${{ secrets.SERVER_USER }}
           key: ${{ secrets.SERVER_SSH_KEY }}
@@ -142,6 +214,8 @@ jobs:
             # has no local edits; its .env files are gitignored and survive.
             git fetch origin dev
             git reset --hard origin/dev
+
+            bash scripts/server/env-upsert.sh pub-quiz-api/.env.staging
 
             docker compose -f docker-compose.staging.yml up -d --build
             docker compose -f docker-compose.staging.yml exec -T backend php artisan migrate --force
@@ -161,3 +235,12 @@ jobs:
             check http://127.0.0.1:5174/
 
             docker image prune -af
+
+      # Test only reports failures; a green test deploy is not news.
+      - name: discord
+        if: failure()
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          MSG: ${{ github.event.head_commit.message }}
+        run: bash scripts/server/notify-discord.sh error "TEST deploy PAO" "$(echo "$MSG" | head -n1)" "$RUN_URL"

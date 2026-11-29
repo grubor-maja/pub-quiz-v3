@@ -1,0 +1,72 @@
+name: health
+
+# Watches the site from outside every 10 minutes and tells Discord when it goes
+# down and when it comes back. No Claude, no tokens: just curl.
+#
+# State lives in a GitHub issue labelled "outage": open = site is down. So a
+# long outage is one message (plus the recovery), not one every 10 minutes.
+#
+# GitHub may run scheduled jobs a few minutes late and pauses them after 60
+# days without commits; for second-by-second monitoring add UptimeRobot too.
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: health
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts/server
+
+      - name: probe
+        id: probe
+        run: |
+          # url expected-code ; three tries 20s apart so one slow answer is not an outage
+          probe() {
+            for i in 1 2 3; do
+              code=$(curl -s -o /dev/null -m 20 -w '%{http_code}' "$1" || echo 000)
+              [ "$code" = "$2" ] && { echo "OK $1 $code"; return 0; }
+              sleep 20
+            done
+            echo "FAIL $1 $code (ocekivano $2)"; return 1
+          }
+          fails=""
+          probe https://koznagde.rs/ 200                 || fails="$fails koznagde.rs/"
+          probe https://koznagde.rs/api/organizations 200 || fails="$fails /api/organizations"
+          probe https://koznagde.rs/api/quizzes 200       || fails="$fails /api/quizzes"
+          # Behind Cloudflare Access: a 302 to the login page is healthy.
+          probe https://test.koznagde.rs/ 302            || fails="$fails test.koznagde.rs"
+          echo "fails=$fails" >> "$GITHUB_OUTPUT"
+
+      - name: open or close the outage issue, tell Discord on change
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          FAILS: ${{ steps.probe.outputs.fails }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh label create outage --color B60205 --description "health.yml: sajt ne radi" 2>/dev/null || true
+          open=$(gh issue list --label outage --state open --json number --jq '.[0].number // empty')
+          if [ -n "$FAILS" ] && [ -z "$open" ]; then
+            gh issue create --label outage --title "Sajt ne radi:$FAILS" \
+              --body "Otkriveno $(date -u '+%Y-%m-%d %H:%M UTC'). Ne radi:$FAILS. Run: $RUN_URL. Issue se zatvara sam kad proradi."
+            bash scripts/server/notify-discord.sh error "Sajt NE RADI" "Ne radi:$FAILS
+          Proveri u Claude-u: skill deploy-check" "$RUN_URL"
+          elif [ -z "$FAILS" ] && [ -n "$open" ]; then
+            gh issue close "$open" --comment "Ponovo radi $(date -u '+%Y-%m-%d %H:%M UTC')."
+            bash scripts/server/notify-discord.sh ok "Sajt ponovo radi" "Sve adrese vraćaju očekivano." "https://koznagde.rs"
+          else
+            echo "bez promene (fails='$FAILS', otvoren issue='$open')"
+          fi
