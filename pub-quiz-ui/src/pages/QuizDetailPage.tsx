@@ -19,10 +19,22 @@ import ShareButton from '../components/ShareButton'
  * Event markup, which is what lets a listing show the date and venue straight
  * in the search result rather than just a blue link.
  */
+/** Belgrade's UTC offset on a given day: "+01:00" in winter, "+02:00" in summer. */
+function belgradeOffset(dateIso: string): string {
+  const name = new Intl.DateTimeFormat('en', { timeZone: 'Europe/Belgrade', timeZoneName: 'longOffset' })
+    .formatToParts(new Date(`${dateIso}T12:00:00Z`))
+    .find(p => p.type === 'timeZoneName')?.value ?? 'GMT+01:00'
+  return name.replace('GMT', '') || '+00:00'
+}
+
+/** Mirrors eventJsonLd in pub-quiz-api/app/Http/Controllers/PageController.php. */
 function buildEventJsonLd(quiz: Quiz) {
-  const start = quiz.quiz_date
-    ? `${quiz.quiz_date.slice(0, 10)}T${(quiz.quiz_time ?? '20:00').slice(0, 5)}:00+02:00`
-    : undefined
+  const day = quiz.quiz_date?.slice(0, 10)
+  const start = !day
+    ? undefined
+    : quiz.quiz_time
+      ? `${day}T${quiz.quiz_time.slice(0, 5)}:00${belgradeOffset(day)}`
+      : day
 
   return {
     '@context': 'https://schema.org',
@@ -91,16 +103,22 @@ export default function QuizDetailPage() {
   // fall back until the quiz arrives.
   const jsonLd = useMemo(() => (quiz ? buildEventJsonLd(quiz) : undefined), [quiz])
 
+  // Same wording as the server (PageController::quiz), so the title Google
+  // renders matches the one in the served HTML.
+  const when = quiz
+    ? [
+        quiz.quiz_date ? formatDate(quiz.quiz_date) : null,
+        quiz.quiz_time ? `${formatTime(quiz.quiz_time)}h` : null,
+        quiz.location,
+        quiz.city,
+      ].filter(Boolean).join(', ')
+    : ''
   useSeo({
-    title: quiz ? `${cleanTitle(quiz.title)}, ${quiz.organization.name}` : 'Kviz',
+    title: quiz ? `${cleanTitle(quiz.title)}, ${quiz.organization.name}${quiz.city ? ` · ${quiz.city}` : ''}` : 'Kviz',
     description: quiz
-      ? [
-          cleanTitle(quiz.title),
-          quiz.quiz_date ? formatDate(quiz.quiz_date) : null,
-          quiz.quiz_time ? `${formatTime(quiz.quiz_time)}h` : null,
-          quiz.location,
-          quiz.entry_fee !== null ? `kotizacija ${formatPrice(quiz.entry_fee)}` : null,
-        ].filter(Boolean).join(', ')
+      ? `${cleanTitle(quiz.title)} – pab kviz u organizaciji ${quiz.organization.name}.`
+        + (when ? ` ${when}.` : '')
+        + (quiz.entry_fee !== null && quiz.entry_fee !== undefined ? ` Kotizacija: ${formatPrice(quiz.entry_fee)}.` : '')
       : 'Detalji pab kviza.',
     path: `/kvizovi/${slug}`,
     image: quiz?.cover_image_url ?? undefined,

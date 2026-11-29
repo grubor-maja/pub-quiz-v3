@@ -18,13 +18,14 @@ use Symfony\Component\HttpFoundation\Response;
 class SecurityHeaders
 {
     private const CSP = "default-src 'self'; "
-        . "script-src 'self'; "
+        // Cloudflare injects its Web Analytics beacon into every page it proxies.
+        . "script-src 'self' https://static.cloudflareinsights.com; "
         // React writes inline style attributes; Google Fonts serves the CSS.
         . "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
         . "font-src 'self' https://fonts.gstatic.com; "
         // Quiz posters come from Instagram's CDNs, map tiles from OpenStreetMap.
         . "img-src 'self' data: blob: https:; "
-        . "connect-src 'self'; "
+        . "connect-src 'self' https://cloudflareinsights.com; "
         . "object-src 'none'; "
         . "base-uri 'self'; "
         . "form-action 'self'; "

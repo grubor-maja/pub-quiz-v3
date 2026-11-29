@@ -1,0 +1,54 @@
+# Interni alati - https://ops.koznagde.rs (iza Cloudflare Access-a)
+#
+#   /db    Adminer: baza produkcije (pubquiz-mysql) i testa (pubquiz-staging-mysql)
+#   /logs  Dozzle: logovi svih kontejnera uzivo
+#
+# Na serveru, iz ~/pub-quiz-ops (odvojeno od git checkout-a, da git pull na
+# deployu ne naleti na isti fajl):
+#   docker compose -f docker-compose.ops.yml up -d
+#
+# Oba alata slusaju samo na 127.0.0.1; do njih se stize jedino kroz nginx
+# (nginx/ops.koznagde.conf), a do nginx-a jedino kroz Cloudflare Access.
+# Nikad ne objavljivati ove portove na 0.0.0.0: Adminer je login forma za bazu.
+
+name: pubquiz-ops
+
+services:
+  adminer:
+    image: adminer:4.8.1
+    container_name: pubquiz-ops-adminer
+    restart: unless-stopped
+    environment:
+      # Server koji je unapred upisan na login formi; test baza je pubquiz-staging-mysql.
+      ADMINER_DEFAULT_SERVER: pubquiz-mysql
+    ports:
+      - "127.0.0.1:8090:8080"
+    networks:
+      - prod
+      - staging
+
+  dozzle:
+    image: amir20/dozzle:v8.5.0
+    container_name: pubquiz-ops-dozzle
+    restart: unless-stopped
+    environment:
+      DOZZLE_BASE: /logs
+      DOZZLE_NO_ANALYTICS: "true"
+      # Samo citanje: bez gasenja, restartovanja i shell-a u kontejnere.
+      DOZZLE_ENABLE_ACTIONS: "false"
+      DOZZLE_ENABLE_SHELL: "false"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    # Oracle Linux ima SELinux; bez ovoga kontejner ne sme da cita docker.sock.
+    security_opt:
+      - label=disable
+    ports:
+      - "127.0.0.1:8091:8080"
+
+networks:
+  prod:
+    external: true
+    name: pub-quiz-v3_default
+  staging:
+    external: true
+    name: pubquiz-staging_default

@@ -20,7 +20,7 @@ export default function OrganizationsPage() {
   })
 
   useSeo({
-    title: 'Organizatori',
+    title: 'Organizatori pab kvizova',
     description: 'Organizatori pab kvizova u Srbiji. Pregledaj njihove kvizove, termine i lokacije.',
     path: '/organizacije',
   })

@@ -31,7 +31,7 @@ class OrganizationProfiler
     public function profile(string $handle): array
     {
         $handle = ltrim(trim($handle), '@');
-        $posts = $this->apify->fetchPostsForHandle($handle, self::SAMPLE_POSTS);
+        $posts = $this->apify->withContext('profile')->fetchPostsForHandle($handle, self::SAMPLE_POSTS);
 
         if ($posts === []) {
             throw new \RuntimeException(

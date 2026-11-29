@@ -1,0 +1,42 @@
+name: claude review
+
+# Claude reviews a pull request ONLY when Maja adds the label "claude-review".
+# Not automatic, so it spends her subscription only when she asks.
+#
+# The repo is public, so: only PRs whose branch lives in this repo (never a
+# fork), only the label event (no "@claude" comments from strangers), and the
+# job can read the code and comment, nothing more.
+on:
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+  pull-requests: write
+  id-token: write
+
+jobs:
+  review:
+    if: >-
+      github.event.label.name == 'claude-review' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.sender.login == github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          claude_args: --model sonnet --max-turns 15
+          prompt: |
+            Pregledaj ovaj pull request za koznagde.rs (Laravel API + React/Vite, većina korisnika na telefonu).
+            Pročitaj CLAUDE.md. Fokus, tim redom:
+            1. Migracije: da li nešto briše ili menja podatke na produkciji (deploy pušta migrate --force).
+            2. Tajne: token, lozinka ili webhook u kodu ili u logu.
+            3. Mobilni UI: širina 390px, tap mete >= 44px, MobileTabBar ne sme da prekrije sadržaj.
+            4. Očigledni bagovi.
+            Ostavi JEDAN komentar na PR-u, srpski latinica, najviše 15 stavki, svaka sa fajlom i linijom.
+            Ako nema problema, napiši samo "Nema nalaza." Ništa ne menjaj i ne commituj.

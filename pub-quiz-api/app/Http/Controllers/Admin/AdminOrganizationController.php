@@ -93,7 +93,7 @@ class AdminOrganizationController extends Controller
         $org->instagram_handle = $handle;
 
         $apify = app(\App\Services\ApifyService::class);
-        $posts = $apify->fetchPostsForHandle($handle, 4);
+        $posts = $apify->withContext('admin_preview')->fetchPostsForHandle($handle, 4);
 
         if ($posts === [] && $apify->lastRestriction() !== null) {
             return response()->json([

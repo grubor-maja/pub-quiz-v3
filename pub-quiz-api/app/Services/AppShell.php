@@ -41,7 +41,7 @@ class AppShell
     public function render(PageMeta $meta): string
     {
         $base = $this->baseUrl();
-        $title = $meta->title === self::SITE_NAME
+        $title = str_starts_with($meta->title, self::SITE_NAME)
             ? $meta->title
             : $meta->title . ' | ' . self::SITE_NAME;
         $url = $base . $meta->path;

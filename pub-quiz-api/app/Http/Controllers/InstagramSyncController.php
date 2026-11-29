@@ -20,7 +20,7 @@ class InstagramSyncController extends Controller
             return response()->json(['error' => 'Unauthorized'], 401);
         }
 
-        dispatch(new SyncInstagramPosts());
+        dispatch(new SyncInstagramPosts(trigger: 'api'));
         Audit::record('sync.triggered');
 
         return response()->json(['message' => 'Sync started']);

@@ -1,263 +1,120 @@
-# pub-quiz-v3
+# pub-quiz-v3 (koznagde.rs)
 
-Pub kviz aplikacija za prikaz kvizova po organizacijama.
-Backend: PHP 8.2 + Laravel 12 | Frontend: React 19 + TypeScript + Vite
+Agregator pub kvizova u Srbiji: kvizovi se svako jutro povlače sa Instagram naloga organizatora.
+Backend: PHP 8.3 + Laravel 13 | Frontend: React 19 + TypeScript + Vite + Tailwind 4 | MySQL 8.
+**Većina posetilaca je na telefonu: mobilni prikaz je glavni prikaz.**
 
----
-
-## Struktura repoa
+## Struktura
 
 ```
-pub-quiz-v3/
-├── pub-quiz-api/          Laravel backend
-├── pub-quiz-ui/           React frontend
-├── docker/
-│   ├── backend/           Dockerfile (dev + prod) + apache.conf
-│   └── frontend/          Dockerfile.dev, Dockerfile.prod, nginx.conf
-├── nginx/                 Referentni nginx config za server
-├── docker-compose.yml     Lokalni dev
-├── docker-compose.prod.yml  Produkcija
-└── setup.ps1              Jednokratni setup skript
+pub-quiz-api/        Laravel API (+ SEO stranice za botove, PageController)
+pub-quiz-ui/         React SPA
+docker/              Dockerfile-ovi (dev + prod), nginx za frontend
+nginx/               configi za server (koznagde.rs, test., ops.)
+scripts/             backup baze, secret.ps1 (tajne), server/ (claude-gate, env-upsert, Discord)
+.github/workflows/   CI + deploy, apply-secrets, health, data-audit, claude-review
+docs/ops/            ručne procedure (setup test servera, ops alati, tajne i deploy)
 ```
 
----
+## Komande (lokalno, sve kroz Docker)
 
-## Lokalni dev
-
-Potrebno: Docker Desktop
-
-```powershell
-# Jednom na pocetku
-.\setup.ps1
-
-# Svaki put
-docker compose up
-
-# U pozadini
-docker compose up -d
-
-# Zaustavi
-docker compose down
+```bash
+docker compose up -d                                              # frontend :5173, API :8080/api
+docker compose exec backend php artisan test                      # svi backend testovi
+docker compose exec backend php artisan test --filter=SeoPagesTest
+docker compose exec backend ./vendor/bin/pint                     # PHP format (hook ga pušta sam)
+cd pub-quiz-ui && npm run lint                                    # ESLint (ima 14 starih grešaka)
+cd pub-quiz-ui && npm run build                                   # typecheck + build (isto kao CI)
+docker compose exec backend php artisan quizzes:audit             # da li su podaci o kvizovima u redu
 ```
+Lokalno PHP/Composer nisu instalirani, pa sve ide kroz kontejner.
 
-Frontend: http://localhost:5173
-API: http://localhost:8080/api
+## Pravila
 
----
+- **Mobile-first.** Svaku UI izmenu proveri na 390px (agent `mobile-reviewer`): bez horizontalnog
+  scrolla, tap mete ≥ 44px, tekst ≥ 14px, `MobileTabBar` ne sme da prekrije sadržaj.
+- **Apify kredit je plaćen ($5/mesec).** Ne pokreći `instagram:sync`, `instagram:test-actor` ni
+  sync API. Za testiranje ekstrakcije: `quizzes:add-from-caption --dry` (bez Apify-ja).
+- **Tajne ne gledaš.** `.env*` (osim `.env.example`) i `~/.ssh` blokira hook. Konfiguracija:
+  skill `env-inspect`. Nove ili rotirane tajne: Maja kuca `.\scripts\secret.ps1 <IME>`.
+- **Produkcija se ne menja direktno.** Server je dostupan samo kroz `ssh koznagde-ops <komanda>`
+  (samo čitanje, `ssh koznagde-ops help`). Promene idu kroz GitHub Actions: push na `dev` →
+  test, `/release` → PR na `master` → Majin Approve → produkcija.
+- Ne pushuj na `master`, bez force pusha. Radi se na `dev` (ili `feat/*`).
+- Commit poruke: `type(scope): opis` na engleskom (`feat(scraper): ...`, `fix(nginx): ...`).
+- Komentari u kodu objašnjavaju **zašto**, na engleskom, kao postojeći.
 
-## Okruzenja
+## Okruženja
 
 | | Lokalno | Test | Produkcija |
 |---|---|---|---|
-| Frontend | http://localhost:5173 | https://test.koznagde.rs | https://koznagde.rs |
-| API | http://localhost:8080/api | https://test.koznagde.rs/api | https://koznagde.rs/api |
-| DB port | localhost:3306 | samo Docker interna mreza | samo Docker interna mreza |
-| Grana | bilo koja | dev (auto deploy) | master (auto deploy) |
-| Na serveru | | ~/pub-quiz-v3-staging | ~/pub-quiz-v3 |
+| Sajt | http://localhost:5173 | https://test.koznagde.rs (Cloudflare Access) | https://koznagde.rs |
+| API | http://localhost:8080/api | /api | /api |
+| Grana | bilo koja | `dev` (auto deploy) | `master` (deploy čeka Approve) |
 | Compose | docker-compose.yml | docker-compose.staging.yml | docker-compose.prod.yml |
+| Kontejneri | pubquiz-* | pubquiz-staging-* | pubquiz-* |
 
-Server: 130.162.59.93
-SSH: opc@130.162.59.93 (kljuc ~/.ssh/github_actions_deploy)
+Test nema scheduler (sync ručno). Ops alati (Adminer, Dozzle): `docs/ops/ops-alati.md`.
 
----
+## Deploy, tajne i upozorenja (ukratko)
 
-## API Endpoints
+- Tajne (APIFY_TOKEN, GEMINI_API_KEY, SYNC_API_KEY, MAIL_PASSWORD) su u GitHub Environments
+  `production`/`staging`. DISCORD_WEBHOOK_URL i CLAUDE_CODE_OAUTH_TOKEN su na nivou repoa. Deploy
+  i `apply-secrets.yml` ih upisuju u `.env` na serveru (`scripts/server/env-upsert.sh`).
+- Discord dobija: sajt pao/proradio (`health.yml`, na 10 min), deploy prošao/pao, sync pao
+  (Laravel `DiscordAlert`), greška 500 u aplikaciji, disk/kontejneri/backup (`server-watch.sh`
+  na serveru), nalaze jutarnjeg audita podataka (`data-audit.yml`).
+- Claude u CI-ju koristi Majinu pretplatu, nikad API račun: data-audit (Haiku, samo kad ima
+  nalaza), claude-review (samo na labelu `claude-review`).
+- Detalji i procedure: `docs/ops/tajne-i-deploy.md`, `docs/ops/test-okruzenje.md`.
+
+## API
 
 ```
-GET  /api/quizzes                filteri: ?search= &org= &date_from= &date_to= &page=
-                                 sort: ?sort=datum|blizu|cena|novo (blizu traži lat i lng)
-                                 udaljenost: ?lat= &lng= &radius= (km)
+GET  /api/quizzes                ?search= &org= &date_from= &date_to= &page=
+                                 ?sort=datum|blizu|cena|novo (blizu traži lat i lng)  ?lat= &lng= &radius= (km)
 GET  /api/quizzes/{slug}
 GET  /api/organizations
 GET  /api/organizations/{slug}
-POST /api/instagram/sync         header: X-Api-Key: {SYNC_API_KEY}, throttle 5/min
+POST /api/instagram/sync         X-Api-Key: SYNC_API_KEY, throttle 5/min (troši Apify!)
 ```
 
-### Uloge i admin
+## Uloge i admin
 
-- Administrator sajta: `users.is_admin`, dodeljuje se samo sa
-  `php artisan user:make-admin {email}`. Vidi sve, plus Korisnici i Audit log.
-- Administrator organizacije: red u `organization_user`, dodeljuje administrator sajta
-  na /admin/korisnici. Vidi samo svoje organizacije i kvizove (meni "Moja organizacija",
-  "Moji kvizovi"). Kvizove može da dodaje, menja i briše; organizaciju samo menja
-  (ne slug ni instagram_handle), ne može da je obriše ni da doda novu.
-- Scoping je u kontrolerima kroz `User::manageableOrganizationIds()` (null = sve).
-- Sve izmene kroz admin + prijave admina idu u `audit_logs` (`App\Services\Audit`).
-  Scraper se ne beleži. Obrisan kviz se vraća iz audit loga ("Vrati").
+- Administrator sajta: `users.is_admin`, samo `php artisan user:make-admin {email}`. Vidi sve,
+  plus Korisnici i Audit log.
+- Administrator organizacije: red u `organization_user` (dodeljuje admin sajta na /admin/korisnici).
+  Vidi samo svoje organizacije i kvizove; kvizove dodaje/menja/briše, organizaciju samo menja
+  (ne slug ni instagram_handle).
+- Scoping u kontrolerima kroz `User::manageableOrganizationIds()` (null = sve).
+- Sve izmene kroz admin + prijave admina idu u `audit_logs` (`App\Services\Audit`). Scraper se ne
+  beleži. Obrisan kviz se vraća iz audit loga („Vrati").
 
----
+## Scraping
 
-## Korisne Docker komande
-
-```powershell
-# Logovi
-docker compose logs -f backend
-docker compose logs -f frontend
-
-# Artisan komande
-docker compose exec backend php artisan migrate
-docker compose exec backend php artisan db:seed
-docker compose exec backend php artisan instagram:sync
-
-# Pristup bazi
-docker compose exec mysql mysql -u pubquiz -ppubquiz_secret pubquiz
-
-# Rebuild posle promene Dockerfile-a
-docker compose build backend
-docker compose up --force-recreate backend
-```
-
----
-
-## Environment varijable (pub-quiz-api/.env)
-
-```
-APP_NAME=PubQuiz
-APP_ENV=local
-APP_KEY=                    generise se automatski u setup.ps1
-APP_DEBUG=true
-APP_URL=http://localhost:8080
-
-DB_CONNECTION=mysql
-DB_HOST=mysql               naziv Docker servisa - ne localhost!
-DB_PORT=3306
-DB_DATABASE=pubquiz
-DB_USERNAME=pubquiz
-DB_PASSWORD=pubquiz_secret
-
-CORS_ALLOWED_ORIGINS=http://localhost:5173,https://koznagde.rs
-
-APIFY_TOKEN=                sa apify.com
-APIFY_ACTOR_ID=shu8hvrXbJbY3Eb9W
-APIFY_DATASET_ID=cIBWgmPbnuXOKVGAw
-GROQ_API_KEY=               sa console.groq.com
-USE_AI_EXTRACTION=true
-
-SYNC_API_KEY=               tajna sifra za POST /api/instagram/sync
-```
-
----
-
-## Produkcijski deploy
-
-Na serveru (jednom, inicijalno):
-```bash
-cd ~
-git clone https://github.com/grubor-maja/pub-quiz-v3.git
-cd pub-quiz-v3
-# Kreirati pub-quiz-api/.env.prod sa pravim vrednostima
-# Kreirati .env sa DB_ varijablama za docker-compose.prod.yml
-docker compose -f docker-compose.prod.yml up -d --build
-```
-
-Svaki sledeci deploy:
-```bash
-git pull
-docker compose -f docker-compose.prod.yml up -d --build
-```
-
----
-
-## Test okruzenje (test.koznagde.rs)
-
-Isti server, odvojena kopija: svoji kontejneri (pubquiz-staging-*), svoja baza,
-portovi 8081/5174 samo na 127.0.0.1. Nema schedulera (Instagram sync rucno).
-Nginx salje X-Robots-Tag noindex i robots.txt "Disallow: /".
-Push na dev -> GitHub Actions testovi -> deploy na test.
-
-Inicijalno na serveru (jednom):
-```bash
-cd ~
-git clone https://github.com/grubor-maja/pub-quiz-v3.git pub-quiz-v3-staging
-cd pub-quiz-v3-staging
-git checkout dev
-cp ../pub-quiz-v3/pub-quiz-api/.env.prod pub-quiz-api/.env.staging   # pa izmeniti, vidi dole
-nano .env            # DB_DATABASE, DB_USERNAME, DB_PASSWORD, DB_ROOT_PASSWORD (nove vrednosti)
-docker compose -f docker-compose.staging.yml up -d --build
-docker compose -f docker-compose.staging.yml exec backend php artisan key:generate --show   # vrednost u APP_KEY
-docker compose -f docker-compose.staging.yml exec backend php artisan migrate --force --seed
-
-sudo cp nginx/test.koznagde.conf /etc/nginx/conf.d/test.koznagde.rs.conf
-sudo restorecon /etc/nginx/conf.d/test.koznagde.rs.conf    # Oracle Linux, SELinux
-sudo nginx -t && sudo systemctl reload nginx
-```
-Bez certbota: HTTPS radi Cloudflare (DNS zapis `test` mora biti Proxied), isto kao za koznagde.rs.
-
-Napomena: server je Oracle Linux 9, SSH korisnik je `opc` (ne deploy), nginx configi su u
-/etc/nginx/conf.d/. U skriptama koje se salju preko `bash -s <<EOF` dodati `</dev/null`
-na `docker compose exec -T`, inace exec pojede ostatak skripte sa stdin-a.
-
-Izmene u pub-quiz-api/.env.staging u odnosu na .env.prod:
-```
-APP_ENV=staging
-APP_KEY=                       novi, ne prod
-APP_DEBUG=false
-APP_URL=https://test.koznagde.rs
-FRONTEND_URL=https://test.koznagde.rs
-CORS_ALLOWED_ORIGINS=https://test.koznagde.rs
-DB_HOST=mysql
-DB_DATABASE / DB_USERNAME / DB_PASSWORD   iste kao u ~/pub-quiz-v3-staging/.env
-MAIL_MAILER=log                mejlovi se ne salju, samo se loguju
-SYNC_API_KEY=                  novi, ne prod
-```
-
-Kopija prod baze na test (po zelji):
-```bash
-gunzip -c ~/backups/pubquiz-YYYY-MM-DD.sql.gz | \
-  docker compose -f ~/pub-quiz-v3-staging/docker-compose.staging.yml exec -T mysql \
-  mysql -u<staging user> -p<staging lozinka> <staging baza>
-```
-
----
-
-## Baza podataka - Tabele
-
-| Tabela | Opis |
-|---|---|
-| organizations | Organizacije koje organizuju kvizove |
-| quizzes | Kvizovi, status=published za prikaz |
-| instagram_imports | Scraped Instagram postovi pre obrade |
-| organization_user | Ko je administrator koje organizacije |
-| audit_logs | Ko je sta menjao kroz admin (nikad se ne menja ni brise) |
-
----
-
-## Scraping flow
-
-1. Apify scrapuje Instagram handle organizacije (20 postova)
-2. Postovi se cuvaju u instagram_imports sa status=pending
-3. Groq LLM (llama-3.3-70b) parsira caption - izvlaci datum, vreme, lokaciju, cenu
-4. Fallback: regex ako AI faila
-5. Kviz se kreira sa status=published
-
-Triggerovanje:
-- Automatski: scheduler dnevno u 07:00
-- Rucno: POST /api/instagram/sync sa X-Api-Key headerom
-- CLI: docker compose exec backend php artisan instagram:sync
-
----
+1. Scheduler 07:00 `instagram:sync`: Apify povuče poslednjih `APIFY_POST_LIMIT` (12) postova po organizaciji.
+2. Postovi u `instagram_imports` (status pending). Već obrađen post se ne obrađuje ponovo; ako ga
+   organizator izmeni, sync samo upiše upozorenje (`caption changed after import`) koje prijavljuje audit.
+3. Gemini (`GEMINI_MODEL`) izvlači datum, vreme, lokaciju, cenu, otkazivanje; regex fallback.
+4. Kviz `published`; otkazivanje prebacuje postojeći kviz u `cancelled`.
+5. 07:15 `geocode:quizzes`, 07:30 `quizzes:prune-unannounced`, 07:45 GitHub `data-audit`.
+Svaki sync: red u `sync_runs`, svaki Apify poziv u `apify_calls` (`php artisan scraper:status`).
 
 ## Data model
 
-### organizations
-- id (UUID), name, slug, instagram_handle, logo_url, description
-- dragon_color, dragon_prop, dragon_shirt - zmaj organizatora (vrednosti su imena,
-  boje su u pub-quiz-ui/src/lib/dragon.ts); logo na majici je logo_url
-- created_at, updated_at
+- **organizations**: id (UUID), name, slug, instagram_handle, logo_url, description,
+  dragon_color/prop/shirt (boje u `pub-quiz-ui/src/lib/dragon.ts`), default_* (za ekstrakciju, skriveno)
+- **quizzes**: id (UUID), organization_id, title, slug, description, quiz_date, quiz_time, location,
+  address, city, latitude, longitude, entry_fee, min/max_team_members, contact_phone,
+  cover_image_url, instagram_post_url, status (published/draft/completed/cancelled; prikazuje se published)
+- **instagram_imports**: instagram_post_id (unique), short_code, caption, image_url, posted_at,
+  raw_data, extracted_data, status (pending/processed/skipped/failed), error_message, quiz_id, organization_id
+- **organization_user**, **audit_logs** (nikad se ne menja ni briše), **sync_runs**, **apify_calls**,
+  **favorites**, **subscriptions**, **users**
 
-### quizzes
-- id (UUID), organization_id (FK)
-- title, slug, description
-- quiz_date, quiz_time, location, address
-- entry_fee, min_team_members, max_team_members
-- contact_phone, cover_image_url, instagram_post_url
-- status (published/draft/completed/cancelled) - prikazujemo samo published
-- created_at, updated_at
+## Claude Code u ovom repou
 
-### instagram_imports
-- id (UUID), instagram_post_id (unique), instagram_post_url, short_code
-- caption, image_url, owner_username, location_name, posted_at
-- raw_data (JSON), extracted_data (JSON)
-- status (pending/processed/skipped/failed), error_message
-- quiz_id (FK, nullable), organization_id (FK, nullable)
-- created_at, updated_at
+Skillovi (`.claude/skills/`): `deploy-check`, `scraper-health`, `env-inspect`, `rotate-secret`,
+`extractor-case`, `release` (samo ručno `/release`). Agenti (`.claude/agents/`): `ops-doctor`,
+`mobile-reviewer`, `extractor-tester`. Hookovi (`.claude/hooks/`): `protect-secrets`, `guard-prod`,
+`format`. MCP (`.mcp.json`): Playwright (390x844), Context7 (aktuelna dokumentacija biblioteka).
