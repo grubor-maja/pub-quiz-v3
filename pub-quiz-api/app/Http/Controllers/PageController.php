@@ -26,6 +26,9 @@ class PageController extends Controller
     /** How many quizzes the noscript listings render before they stop. */
     private const LIST_LIMIT = 40;
 
+    /** Mirrors HOME_DESCRIPTION in pub-quiz-ui/src/pages/HomePage.tsx. */
+    private const HOME_DESCRIPTION = 'Ko zna gde je pab kviz večeras? Svi pab kvizovi u Beogradu, Novom Sadu, Nišu i ostatku Srbije na jednom mestu: datum, vreme, lokacija, kotizacija i organizator.';
+
     public function __construct(private readonly AppShell $shell)
     {
     }
@@ -42,8 +45,10 @@ class PageController extends Controller
                 ->get();
 
             return new PageMeta(
-                title: 'Pab kvizovi u Srbiji',
-                description: 'Agregator pab kvizova u Srbiji. Svi predstojeci kvizovi na jednom mestu: datum, vreme, lokacija, kotizacija i organizator.',
+                // Brand first on the home page only: it is the page that should
+                // answer a search for the site's own name.
+                title: 'Ko Zna Gde – pab kvizovi u Srbiji',
+                description: self::HOME_DESCRIPTION,
                 path: '/',
                 jsonLd: $this->itemListJsonLd(
                     $quizzes->map(fn (Quiz $q) => [
@@ -76,16 +81,18 @@ class PageController extends Controller
             $datum = Format::datum($quiz->quiz_date);
             $vreme = Format::vreme($quiz->quiz_time);
 
-            $description = collect([
-                $title,
-                $datum,
-                $vreme ? $vreme . 'h' : null,
-                $quiz->location,
-                $quiz->entry_fee !== null ? 'kotizacija ' . Format::cena($quiz->entry_fee) : null,
-            ])->filter()->implode(', ');
+            $when = collect([$datum, $vreme ? $vreme . 'h' : null, $quiz->location, $quiz->city])
+                ->filter()->implode(', ');
+            $fee = Format::cena($quiz->entry_fee);
+
+            // Says "pab kviz" and the city in so many words: those are what
+            // people type, and an imported title ("HITOVI 21. VEKA") has neither.
+            $description = $title . ' – pab kviz u organizaciji ' . $quiz->organization->name . '.'
+                . ($when !== '' ? ' ' . $when . '.' : '')
+                . ($fee ? ' Kotizacija: ' . $fee . '.' : '');
 
             return new PageMeta(
-                title: $title . ', ' . $quiz->organization->name,
+                title: $title . ', ' . $quiz->organization->name . ($quiz->city ? ' · ' . $quiz->city : ''),
                 description: $description,
                 path: '/kvizovi/' . $quiz->slug,
                 image: $quiz->cover_image_url,
@@ -108,7 +115,7 @@ class PageController extends Controller
             )->implode("\n");
 
             return new PageMeta(
-                title: 'Organizacije',
+                title: 'Organizatori pab kvizova',
                 description: 'Organizatori pab kvizova u Srbiji. Pregledaj njihove kvizove, termine i lokacije.',
                 path: '/organizacije',
                 jsonLd: $this->itemListJsonLd(
@@ -155,7 +162,7 @@ class PageController extends Controller
             ], fn ($v) => $v !== null);
 
             return new PageMeta(
-                title: $org->name,
+                title: $org->name . ' – pab kvizovi, termini i lokacije',
                 description: $description,
                 path: '/organizacije/' . $org->slug,
                 image: $org->logo_url,
@@ -173,8 +180,8 @@ class PageController extends Controller
     public function map(): Response
     {
         return $this->respond('map', fn () => new PageMeta(
-            title: 'Mapa kvizova',
-            description: 'Mapa pab kvizova u Srbiji. Pronadji kviz blizu sebe po datumu, organizatoru i udaljenosti.',
+            title: 'Mapa pab kvizova',
+            description: 'Mapa pab kvizova u Srbiji. Pronađi kviz blizu sebe po datumu, organizatoru i udaljenosti.',
             path: '/mapa',
             noscript: '<h1>Mapa pab kvizova u Srbiji</h1>'
                 . '<p>Interaktivna mapa svih predstojećih pab kvizova. Za prikaz mape potreban je JavaScript — '
@@ -254,9 +261,18 @@ class PageController extends Controller
      */
     private function eventJsonLd(Quiz $quiz): array
     {
-        $start = $quiz->quiz_date
-            ? $quiz->quiz_date->format('Y-m-d') . 'T' . (Format::vreme($quiz->quiz_time) ?? '20:00') . ':00+02:00'
-            : null;
+        // Belgrade's own offset for that day: +01:00 in winter, +02:00 in
+        // summer. A fixed +02:00 put every winter quiz an hour early. Without a
+        // known time the date alone is given rather than an invented hour.
+        $vreme = Format::vreme($quiz->quiz_time);
+        $start = match (true) {
+            !$quiz->quiz_date => null,
+            !$vreme => $quiz->quiz_date->format('Y-m-d'),
+            default => (new \DateTimeImmutable(
+                $quiz->quiz_date->format('Y-m-d') . ' ' . $vreme,
+                new \DateTimeZone('Europe/Belgrade')
+            ))->format('Y-m-d\TH:i:sP'),
+        };
 
         return array_filter([
             '@context' => 'https://schema.org',

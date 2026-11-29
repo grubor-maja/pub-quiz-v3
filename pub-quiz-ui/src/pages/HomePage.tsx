@@ -15,6 +15,9 @@ import { useGeo } from '../lib/useGeo'
 import { kvizWord } from '../lib/utils'
 import { useSeo } from '../lib/useSeo'
 
+/** Mirrors HOME_DESCRIPTION in pub-quiz-api/app/Http/Controllers/PageController.php. */
+const HOME_DESCRIPTION = 'Ko zna gde je pab kviz večeras? Svi pab kvizovi u Beogradu, Novom Sadu, Nišu i ostatku Srbije na jednom mestu: datum, vreme, lokacija, kotizacija i organizator.'
+
 const TABS: { key: Tab; label: string }[] = [
   { key: 'predstojeci', label: 'Predstojeći' },
   { key: 'pratim', label: 'Pratim' },
@@ -58,10 +61,10 @@ export default function HomePage() {
   const total = query.data?.pages[0]?.total
 
   useSeo({
-    title: state.tab === 'arhiva' ? 'Arhiva kvizova' : 'Pab kvizovi u Srbiji',
+    title: state.tab === 'arhiva' ? 'Arhiva kvizova' : 'Ko Zna Gde – pab kvizovi u Srbiji',
     description: state.tab === 'arhiva'
       ? 'Arhiva održanih pab kvizova u Srbiji. Pretraži po organizatoru, lokaciji i datumu.'
-      : 'Agregator pab kvizova u Srbiji. Svi predstojeći kvizovi na jednom mestu: datum, vreme, lokacija, kotizacija i organizator.',
+      : HOME_DESCRIPTION,
     path: '/',
   })
 

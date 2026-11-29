@@ -24,7 +24,7 @@ export default function OrganizationDetailPage() {
 
   // Must sit above the early returns below, which is why it reads from data.
   useSeo({
-    title: data?.organization?.name ?? '',
+    title: `${data?.organization?.name ?? ''} – pab kvizovi, termini i lokacije`,
     description: data?.organization?.description
       ?? `Pab kvizovi u organizaciji ${data?.organization?.name}. Termini, lokacije, kotizacija i prijava.`,
     path: `/organizacije/${slug}`,

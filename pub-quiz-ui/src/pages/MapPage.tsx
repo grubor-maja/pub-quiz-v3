@@ -113,7 +113,7 @@ export default function MapPage() {
   }, [])
 
   useSeo({
-    title: 'Mapa kvizova',
+    title: 'Mapa pab kvizova',
     description: 'Mapa pab kvizova u Srbiji. Pronađi kviz blizu sebe po datumu, organizatoru i udaljenosti.',
     path: '/mapa',
   })
