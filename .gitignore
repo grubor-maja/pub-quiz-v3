@@ -24,8 +24,9 @@ docker-compose.override.yml
 .DS_Store
 Thumbs.db
 
-# Claude Code lokalna podesavanja
-.claude/
+# Claude Code: licno (projektna podesavanja u .claude/ idu u git)
+.claude/settings.local.json
+CLAUDE.local.md
 
 # IDE
 .vscode/
