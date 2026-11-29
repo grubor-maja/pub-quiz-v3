@@ -22,4 +22,10 @@ return [
 
     'sync_api_key' => env('SYNC_API_KEY'),
 
+    // Alerts to Discord (App\Services\DiscordAlert). Empty = no alerts.
+    // The value lives in GitHub secrets and is written to .env by the deploy.
+    'discord' => [
+        'webhook_url' => env('DISCORD_WEBHOOK_URL'),
+    ],
+
 ];

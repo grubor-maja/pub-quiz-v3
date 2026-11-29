@@ -9,6 +9,7 @@ use App\Models\Organization;
 use App\Models\Quiz;
 use App\Models\SyncRun;
 use App\Services\ApifyService;
+use App\Services\DiscordAlert;
 use App\Services\Extraction\ExtractionUnavailableException;
 use App\Services\QuizExtractionService;
 use Illuminate\Bus\Queueable;
@@ -126,6 +127,20 @@ class SyncInstagramPosts implements ShouldQueue
             'id', 'trigger', 'status', 'orgs_total', 'orgs_ok', 'orgs_failed',
             'posts_fetched', 'quizzes_created', 'quizzes_updated', 'posts_skipped', 'error_summary',
         ]) + ['duration_s' => $run->started_at->diffInSeconds($run->finished_at)]);
+
+        if ($status !== 'ok') {
+            // Same failure (e.g. a dead token) is reported once every 6 hours,
+            // not on every retry.
+            DiscordAlert::send(
+                $status === 'failed' ? 'error' : 'warning',
+                "Instagram sync: {$status}",
+                ($summary ?? 'bez detalja')
+                    ."\nOrganizacija OK/palo/ukupno: {$run->orgs_ok}/{$run->orgs_failed}/{$run->orgs_total}"
+                    ."\nProvera: skill scraper-health",
+                dedupeKey: "sync:{$status}:".($summary ?? ''),
+                quietMinutes: 360,
+            );
+        }
     }
 
     /**
@@ -170,6 +185,17 @@ class SyncInstagramPosts implements ShouldQueue
             // Anything already processed, skipped or failed is left alone; a
             // still-pending import is retried so an interrupted run heals itself.
             if ($import->status !== 'pending') {
+                // An organizer who edits a post after we imported it (new
+                // time, new price) is not picked up. Logged so quizzes:audit
+                // can report it; reprocessing edits is a separate decision.
+                $newCaption = $post['caption'] ?? null;
+                if ($newCaption !== null && trim((string) $import->caption) !== trim((string) $newCaption)) {
+                    Log::warning("Instagram sync: caption changed after import for {$import->instagram_post_id}", [
+                        'short_code' => $import->short_code,
+                        'quiz_id' => $import->quiz_id,
+                    ]);
+                }
+
                 continue;
             }
 
